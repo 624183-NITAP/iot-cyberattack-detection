@@ -1,0 +1,1147 @@
+[
+    {
+        "id": "09fe2a9569a7fac7",
+        "type": "tab",
+        "label": "IoT Cyberattack Detection",
+        "disabled": false,
+        "info": "Real-time MQTT security monitoring dashboard"
+    },
+    {
+        "id": "93aa0de7d4e85af4",
+        "type": "mqtt in",
+        "z": "09fe2a9569a7fac7",
+        "name": "sensors/# (ALL sensor topics)",
+        "topic": "sensors/#",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "mqtt_config",
+        "nl": false,
+        "rap": false,
+        "inputs": 0,
+        "x": 130,
+        "y": 80,
+        "wires": [
+            [
+                "e877e5fe4a77c47d"
+            ]
+        ]
+    },
+    {
+        "id": "e877e5fe4a77c47d",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Extract sensor fields",
+        "func": "// Guard: payload must be a non-null object\nif (!msg.payload || typeof msg.payload !== 'object') {\n    node.warn('Non-object payload on ' + msg.topic + ': ' + JSON.stringify(msg.payload));\n    return null;\n}\n\nvar data   = msg.payload;\nvar temp   = (data.temperature !== undefined && data.temperature !== null)\n               ? Number(data.temperature) : null;\nvar humid  = (data.humidity !== undefined && data.humidity !== null)\n               ? Number(data.humidity) : null;\nvar device = data.device_id ? String(data.device_id) : 'unknown';\n\n// Output 1: numeric temperature to ui_gauge\nvar tempMsg = null;\nif (temp !== null && !isNaN(temp)) {\n    tempMsg = { payload: temp };\n}\n\n// Output 2: numeric humidity to ui_gauge\nvar humidMsg = null;\nif (humid !== null && !isNaN(humid)) {\n    humidMsg = { payload: humid };\n}\n\n// Output 3: device ID string to ui_text\nvar deviceMsg = { payload: device };\n\nreturn [tempMsg, humidMsg, deviceMsg];",
+        "outputs": 3,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 400,
+        "y": 80,
+        "wires": [
+            [
+                "c23a1605d96cd8bb"
+            ],
+            [
+                "9bb27d42cf38a0f9"
+            ],
+            [
+                "6a6675b4bd347e0c"
+            ]
+        ]
+    },
+    {
+        "id": "0f69759e035c9b15",
+        "type": "mqtt in",
+        "z": "09fe2a9569a7fac7",
+        "name": "alerts/cyberattack",
+        "topic": "alerts/cyberattack",
+        "qos": "1",
+        "datatype": "json",
+        "broker": "mqtt_config",
+        "inputs": 0,
+        "x": 100,
+        "y": 240,
+        "wires": [
+            [
+                "913022a4ec9f601c"
+            ]
+        ]
+    },
+    {
+        "id": "913022a4ec9f601c",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Process Alert",
+        "func": "var a = msg.payload || {};\nvar type     = String(a.alert_type || 'UNKNOWN');\nvar severity = String(a.severity   || 'WARNING');\nvar ts       = String(a.timestamp  || new Date().toISOString());\nvar device   = String(a.device_id  || a.source || '-');\nvar reason   = String(a.reason     || a.detail || JSON.stringify(a).substring(0, 100));\n\n// Colour by severity\nvar color;\nif      (severity === 'CRITICAL') { color = '#e63946'; }\nelse if (severity === 'WARNING')  { color = '#f4a261'; }\nelse                              { color = '#2a9d8f'; }\n\n// HH:MM:SS from ISO timestamp\nvar timeStr = (ts.length > 19) ? ts.substring(11, 19) : ts;\n\n// Output 1 → counter increment (payload=1, counter fn adds it up)\nvar countMsg = { payload: 1 };\n\n// Output 2 → latest alert ui_text (payload MUST be string)\nvar latestMsg = { payload: '[' + severity + '] ' + type + ' — ' + reason };\n\n// Output 3 → security status ui_text (payload MUST be string)\nvar statusMsg = { payload: severity + ' — ' + type };\n\n// Output 4 → alert log accumulator (carries row fields as top-level props)\nvar tableMsg = {\n    payload:  timeStr + ' | ' + severity + ' | ' + type + ' | ' + device + ' | ' + reason,\n    timeStr:  timeStr,\n    severity: severity,\n    type:     type,\n    device:   device,\n    reason:   reason,\n    color:    color\n};\n\nreturn [countMsg, latestMsg, statusMsg, tableMsg];",
+        "outputs": 4,
+        "x": 370,
+        "y": 240,
+        "wires": [
+            [
+                "58f97cacb8616bde"
+            ],
+            [
+                "751478a39b2c0499"
+            ],
+            [
+                "c8206ccb80b47e4b"
+            ],
+            [
+                "ecf757ceb4773d89"
+            ]
+        ]
+    },
+    {
+        "id": "58f97cacb8616bde",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Increment Alert Counter",
+        "func": "var count = context.get('count') || 0;\nif (msg.payload === 'RESET') {\n    count = 0;\n    context.set('count', count);\n    msg.payload = String(count);\n    return msg;\n}\ncount = count + 1;\ncontext.set('count', count);\nmsg.payload = String(count);\nreturn msg;",
+        "outputs": 1,
+        "x": 410,
+        "y": 160,
+        "wires": [
+            [
+                "49c38e2a79370610"
+            ]
+        ]
+    },
+    {
+        "id": "ecf757ceb4773d89",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Accumulate alert rows",
+        "func": "// Build and store up to 50 alert rows in flow context\nvar rows = flow.get('alertRows') || [];\nrows.unshift({\n    timeStr:  msg.timeStr  || '-',\n    severity: msg.severity || '-',\n    type:     msg.type     || '-',\n    device:   msg.device   || '-',\n    reason:   msg.reason   || '-'\n});\nif (rows.length > 50) rows = rows.slice(0, 50);\nflow.set('alertRows', rows);\nmsg.rows = rows;\nreturn msg;",
+        "outputs": 1,
+        "x": 400,
+        "y": 320,
+        "wires": [
+            [
+                "d91df8f481080ed1"
+            ]
+        ]
+    },
+    {
+        "id": "d51ad45515dbe40f",
+        "type": "mqtt in",
+        "z": "09fe2a9569a7fac7",
+        "name": "alerts/status (engine heartbeat)",
+        "topic": "alerts/status",
+        "qos": "0",
+        "datatype": "json",
+        "broker": "mqtt_config",
+        "inputs": 0,
+        "x": 150,
+        "y": 400,
+        "wires": [
+            [
+                "49953477fe511753"
+            ]
+        ]
+    },
+    {
+        "id": "49953477fe511753",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Format Engine Status",
+        "func": "var d = msg.payload || {};\nvar status  = d.status       || 'unknown';\nvar devices = d.device_count !== undefined ? d.device_count : 0;\nvar devList = Array.isArray(d.connected_devices) && d.connected_devices.length > 0\n                ? d.connected_devices.join(', ')\n                : 'none';\n\n// Output 1: engine online/offline string\nvar statusMsg  = { payload: (status === 'online') ? 'ONLINE' : 'OFFLINE' };\n\n// Output 2: device count as string (ui_text expects string)\nvar deviceMsg  = { payload: String(devices) };\n\n// Output 3: comma-separated device list\nvar devListMsg = { payload: devList };\n\nreturn [statusMsg, deviceMsg, devListMsg];",
+        "outputs": 3,
+        "x": 400,
+        "y": 400,
+        "wires": [
+            [
+                "a45d2922674e0894"
+            ],
+            [
+                "0f1ad9f5aed32393"
+            ],
+            [
+                "0e2a51ce90b3ea5b"
+            ]
+        ]
+    },
+    {
+        "id": "d4a3615f0e11b8c6",
+        "type": "mqtt in",
+        "z": "09fe2a9569a7fac7",
+        "name": "sensors/# (rate monitor)",
+        "topic": "sensors/#",
+        "qos": "0",
+        "datatype": "utf8",
+        "broker": "mqtt_config",
+        "nl": false,
+        "rap": false,
+        "inputs": 0,
+        "x": 120,
+        "y": 500,
+        "wires": [
+            [
+                "95d77d8b340daf2e"
+            ]
+        ]
+    },
+    {
+        "id": "95d77d8b340daf2e",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Track message rate",
+        "func": "// Sliding 2-second window\nvar now = Date.now();\nvar counts = flow.get(\"msgCounts\") || [];\n\ncounts.push(now);\n\n// Keep only last 2 seconds\ncounts = counts.filter(function (t) {\n    return now - t < 2000;\n});\n\nflow.set(\"msgCounts\", counts);\n\nvar rate = Math.round(counts.length / 2);\n\n// Save flood detection time\nif (rate > 100) {\n    flow.set(\"lastFlood\", now);\n}\n\nvar lastFlood = flow.get(\"lastFlood\") || 0;\n\nvar status;\n\n// Keep warning visible for 10 seconds\nif (now - lastFlood < 10000) {\n    status = \"🚨 FLOOD DETECTED : \" + rate + \" msg/s\";\n}\nelse {\n    status = \"Normal : \" + rate + \" msg/s\";\n}\n\nreturn [\n    { payload: rate, topic: \"msg/s\" },\n    { payload: status }\n];",
+        "outputs": 2,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 390,
+        "y": 500,
+        "wires": [
+            [
+                "a846d95f9afa54bd"
+            ],
+            [
+                "68de796300b4b571"
+            ]
+        ]
+    },
+    {
+        "id": "816283c7ad58e7e0",
+        "type": "inject",
+        "z": "09fe2a9569a7fac7",
+        "name": "Initialize Dashboard",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": true,
+        "onceDelay": 1,
+        "topic": "",
+        "payload": "{}",
+        "payloadType": "json",
+        "x": 130,
+        "y": 580,
+        "wires": [
+            [
+                "53a611ccc3ce984f"
+            ]
+        ]
+    },
+    {
+        "id": "53a611ccc3ce984f",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Set default values",
+        "func": "// Push sensible defaults to every widget on startup\n// ui_text requires string payloads; ui_gauge requires numbers\nvar alertCount = { payload: '0' };\nvar latest     = { payload: 'No alerts yet — system is monitoring' };\nvar secStatus  = { payload: 'OK — No threats detected' };\nvar engine     = { payload: 'OFFLINE' };\nvar devCount   = { payload: '0' };\nvar flood      = { payload: 'Normal: 0 msg/s' };\nreturn [[alertCount], [latest], [secStatus], [engine], [devCount], [flood]];",
+        "outputs": 6,
+        "x": 390,
+        "y": 580,
+        "wires": [
+            [
+                "49c38e2a79370610"
+            ],
+            [
+                "751478a39b2c0499"
+            ],
+            [
+                "c8206ccb80b47e4b"
+            ],
+            [
+                "a45d2922674e0894"
+            ],
+            [
+                "0f1ad9f5aed32393"
+            ],
+            [
+                "68de796300b4b571"
+            ]
+        ]
+    },
+    {
+        "id": "6a6675b4bd347e0c",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_sensor",
+        "order": 3,
+        "width": "3",
+        "height": "1",
+        "name": "Active Device",
+        "label": "Active Device",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "x": 680,
+        "y": 100,
+        "wires": []
+    },
+    {
+        "id": "49c38e2a79370610",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_security",
+        "order": 1,
+        "width": "3",
+        "height": "1",
+        "name": "Alert Counter",
+        "label": "Total Alerts",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "x": 670,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "751478a39b2c0499",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_security",
+        "order": 2,
+        "width": "6",
+        "height": "3",
+        "name": "Latest Alert",
+        "label": "Latest Alert",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "className": "",
+        "style": false,
+        "font": "",
+        "fontSize": "",
+        "color": "#000000",
+        "x": 670,
+        "y": 220,
+        "wires": []
+    },
+    {
+        "id": "c8206ccb80b47e4b",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_security",
+        "order": 3,
+        "width": "6",
+        "height": "3",
+        "name": "Security Status",
+        "label": "Security Status",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "className": "",
+        "style": false,
+        "font": "",
+        "fontSize": "",
+        "color": "#000000",
+        "x": 680,
+        "y": 260,
+        "wires": []
+    },
+    {
+        "id": "a45d2922674e0894",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_security",
+        "order": 4,
+        "width": "4",
+        "height": "2",
+        "name": "Engine Status",
+        "label": "Engine",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "className": "",
+        "style": false,
+        "font": "",
+        "fontSize": "",
+        "color": "#000000",
+        "x": 680,
+        "y": 360,
+        "wires": []
+    },
+    {
+        "id": "0f1ad9f5aed32393",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_security",
+        "order": 5,
+        "width": "2",
+        "height": "1",
+        "name": "Device Count",
+        "label": "Connected Devices",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "x": 680,
+        "y": 400,
+        "wires": []
+    },
+    {
+        "id": "0e2a51ce90b3ea5b",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_sensor",
+        "order": 4,
+        "width": "3",
+        "height": "1",
+        "name": "Device List",
+        "label": "Known Devices",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "x": 670,
+        "y": 440,
+        "wires": []
+    },
+    {
+        "id": "68de796300b4b571",
+        "type": "ui_text",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_flood",
+        "order": 2,
+        "width": "12",
+        "height": "3",
+        "name": "Flood Status",
+        "label": "Flood Status",
+        "format": "{{msg.payload}}",
+        "layout": "row-spread",
+        "className": "",
+        "style": false,
+        "font": "",
+        "fontSize": "",
+        "color": "#000000",
+        "x": 670,
+        "y": 520,
+        "wires": []
+    },
+    {
+        "id": "c23a1605d96cd8bb",
+        "type": "ui_gauge",
+        "z": "09fe2a9569a7fac7",
+        "name": "Temperature Gauge",
+        "group": "ui_group_sensor",
+        "order": 1,
+        "width": "3",
+        "height": "3",
+        "gtype": "gage",
+        "title": "Temperature",
+        "label": "°C",
+        "format": "{{value}}°C",
+        "min": -20,
+        "max": 80,
+        "colors": [
+            "#00b4d8",
+            "#2ec4b6",
+            "#e63946"
+        ],
+        "seg1": 0,
+        "seg2": 60,
+        "diff": false,
+        "className": "",
+        "x": 700,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "a846d95f9afa54bd",
+        "type": "ui_chart",
+        "z": "09fe2a9569a7fac7",
+        "name": "Message Rate Chart",
+        "group": "ui_group_flood",
+        "order": 1,
+        "width": "12",
+        "height": "3",
+        "label": "Network Message Rate (msg/s)",
+        "chartType": "line",
+        "legend": "false",
+        "xformat": "HH:mm:ss",
+        "interpolate": "linear",
+        "nodata": "Waiting for data...",
+        "dot": false,
+        "ymin": "0",
+        "ymax": "200",
+        "removeOlder": "60",
+        "removeOlderPoints": "",
+        "removeOlderUnit": "5",
+        "cutout": 0,
+        "useOneColor": false,
+        "useUTC": false,
+        "colors": [
+            "#00b4d8",
+            "#e63946",
+            "#2ec4b6",
+            "#000000",
+            "#000000",
+            "#000000",
+            "#000000",
+            "#000000",
+            "#000000"
+        ],
+        "outputs": 1,
+        "useDifferentColor": false,
+        "className": "",
+        "x": 700,
+        "y": 480,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "d91df8f481080ed1",
+        "type": "ui_template",
+        "z": "09fe2a9569a7fac7",
+        "group": "ui_group_alerts",
+        "name": "Alert Log Table",
+        "order": 1,
+        "width": "12",
+        "height": "11",
+        "format": "<style>\n  .at { width:100%; border-collapse:collapse; font-size:13px; font-family:monospace; }\n  .at th { background:#097479; color:#fff; padding:6px 10px; text-align:left; }\n  .at td { padding:5px 10px; border-bottom:1px solid #333; color:#ddd; vertical-align:top; }\n  .at tr:nth-child(even) td { background:#1a1a1a; }\n  .at tr:nth-child(odd)  td { background:#111111; }\n  .CRITICAL { color:#e63946 !important; font-weight:bold; }\n  .WARNING  { color:#f4a261 !important; font-weight:bold; }\n  .INFO     { color:#2a9d8f !important; }\n  .sw { max-height:350px; overflow-y:auto; display:block; }\n</style>\n<div class=\"sw\">\n  <table class=\"at\">\n    <thead><tr><th>Time</th><th>Severity</th><th>Type</th><th>Device</th><th>Detail</th></tr></thead>\n    <tbody>\n      <tr ng-repeat=\"row in msg.rows track by $index\">\n        <td>{{row.timeStr}}</td>\n        <td class=\"{{row.severity}}\">{{row.severity}}</td>\n        <td>{{row.type}}</td>\n        <td>{{row.device}}</td>\n        <td>{{row.reason}}</td>\n      </tr>\n    </tbody>\n  </table>\n</div>",
+        "storeOutMessages": true,
+        "fwdInMessages": true,
+        "resendOnRefresh": true,
+        "templateScope": "local",
+        "className": "",
+        "x": 680,
+        "y": 320,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "b5713bcff6424e50",
+        "type": "ui_button",
+        "z": "09fe2a9569a7fac7",
+        "name": "Simulate Fake Data",
+        "group": "7ad29eafb4ba3a77",
+        "order": 1,
+        "width": "6",
+        "height": "2",
+        "passthru": false,
+        "label": "Simulate Fake Data Attack",
+        "tooltip": "Injects out-of-range sensor values",
+        "color": "#ffffff",
+        "bgcolor": "#ff9800",
+        "className": "",
+        "icon": "fa-warning",
+        "payload": "start",
+        "payloadType": "str",
+        "topic": "topic",
+        "topicType": "msg",
+        "x": 130,
+        "y": 740,
+        "wires": [
+            [
+                "830e046a4342b979"
+            ]
+        ]
+    },
+    {
+        "id": "8e09210bfb98a61e",
+        "type": "ui_button",
+        "z": "09fe2a9569a7fac7",
+        "name": "Simulate Flood",
+        "group": "7ad29eafb4ba3a77",
+        "order": 2,
+        "width": "6",
+        "height": "2",
+        "passthru": false,
+        "label": "Simulate Flood Attack (150 msg/s)",
+        "tooltip": "Floods the broker with rapid messages",
+        "color": "#ffffff",
+        "bgcolor": "#f44336",
+        "className": "",
+        "icon": "fa-bolt",
+        "payload": "start",
+        "payloadType": "str",
+        "topic": "topic",
+        "topicType": "msg",
+        "x": 120,
+        "y": 820,
+        "wires": [
+            [
+                "99d9ed409de45717"
+            ]
+        ]
+    },
+    {
+        "id": "0b58d5c7732365a6",
+        "type": "ui_button",
+        "z": "09fe2a9569a7fac7",
+        "name": "Simulate Rogue Device",
+        "group": "7ad29eafb4ba3a77",
+        "order": 3,
+        "width": "6",
+        "height": "2",
+        "passthru": false,
+        "label": "Simulate Unauthorized Device",
+        "tooltip": "Publishes data from an unregistered client ID",
+        "color": "#ffffff",
+        "bgcolor": "#ff5722",
+        "className": "",
+        "icon": "fa-user-secret",
+        "payload": "start",
+        "payloadType": "str",
+        "topic": "topic",
+        "topicType": "msg",
+        "x": 150,
+        "y": 900,
+        "wires": [
+            [
+                "53b9bc21432ea16e"
+            ]
+        ]
+    },
+    {
+        "id": "830e046a4342b979",
+        "type": "exec",
+        "z": "09fe2a9569a7fac7",
+        "command": "\"/Users/saireddy/Downloads/iot-cyberattack-detection 2/venv/bin/python\"",
+        "addpay": false,
+        "append": "\"/Users/saireddy/Downloads/iot-cyberattack-detection 2/attack_simulator/fake_sensor_data.py\"",
+        "useSpawn": "true",
+        "timer": "",
+        "winHide": false,
+        "oldrc": false,
+        "name": "Run Fake Data Script",
+        "x": 460,
+        "y": 740,
+        "wires": [
+            [
+                "5f76671d3a42de03"
+            ],
+            [
+                "771affc3d815906f"
+            ],
+            [
+                "23f5bd13052f90e6"
+            ]
+        ]
+    },
+    {
+        "id": "99d9ed409de45717",
+        "type": "exec",
+        "z": "09fe2a9569a7fac7",
+        "command": "\"/Users/saireddy/Downloads/iot-cyberattack-detection 2/venv/bin/python\"",
+        "addpay": false,
+        "append": "\"/Users/saireddy/Downloads/iot-cyberattack-detection 2/attack_simulator/flood_attack.py\"",
+        "useSpawn": "true",
+        "timer": "",
+        "winHide": false,
+        "oldrc": false,
+        "name": "Run Flood Script",
+        "x": 450,
+        "y": 820,
+        "wires": [
+            [],
+            [],
+            []
+        ]
+    },
+    {
+        "id": "53b9bc21432ea16e",
+        "type": "exec",
+        "z": "09fe2a9569a7fac7",
+        "command": "\"/Users/saireddy/Downloads/iot-cyberattack-detection 2/venv/bin/python\"",
+        "addpay": false,
+        "append": "\"/Users/saireddy/Downloads/iot-cyberattack-detection 2/attack_simulator/rogue_device.py\"",
+        "useSpawn": "true",
+        "timer": "",
+        "winHide": false,
+        "oldrc": false,
+        "name": "Run Rogue Script",
+        "x": 450,
+        "y": 900,
+        "wires": [
+            [],
+            [],
+            []
+        ]
+    },
+    {
+        "id": "771affc3d815906f",
+        "type": "debug",
+        "z": "09fe2a9569a7fac7",
+        "name": "python erroe",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 750,
+        "y": 740,
+        "wires": []
+    },
+    {
+        "id": "5f76671d3a42de03",
+        "type": "debug",
+        "z": "09fe2a9569a7fac7",
+        "name": "python output",
+        "active": true,
+        "tosidebar": false,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 760,
+        "y": 700,
+        "wires": []
+    },
+    {
+        "id": "23f5bd13052f90e6",
+        "type": "debug",
+        "z": "09fe2a9569a7fac7",
+        "name": "exit code",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "complete message object",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 740,
+        "y": 780,
+        "wires": []
+    },
+    {
+        "id": "65d6e1e42eb0f026",
+        "type": "mqtt out",
+        "z": "09fe2a9569a7fac7",
+        "name": "",
+        "topic": "",
+        "qos": "0",
+        "retain": "",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_config",
+        "x": 1430,
+        "y": 220,
+        "wires": []
+    },
+    {
+        "id": "1624a47d1dcce41c",
+        "type": "ui_button",
+        "z": "09fe2a9569a7fac7",
+        "name": "Block Rogue Device",
+        "group": "7ad29eafb4ba3a77",
+        "order": 1,
+        "width": "6",
+        "height": "2",
+        "passthru": false,
+        "label": "Block Rogue Device",
+        "tooltip": "Injects out-of-range sensor values",
+        "color": "#ffffff",
+        "bgcolor": "#ff9800",
+        "className": "",
+        "icon": "fa-warning",
+        "payload": "block",
+        "payloadType": "str",
+        "topic": "commands/block_rogue",
+        "topicType": "msg",
+        "x": 960,
+        "y": 220,
+        "wires": [
+            [
+                "53edccf5f57591ee"
+            ]
+        ]
+    },
+    {
+        "id": "d0b25904b99de27d",
+        "type": "ui_button",
+        "z": "09fe2a9569a7fac7",
+        "name": "block flood attack",
+        "group": "7ad29eafb4ba3a77",
+        "order": 1,
+        "width": "6",
+        "height": "2",
+        "passthru": false,
+        "label": "block flood attack",
+        "tooltip": "Injects out-of-range sensor values",
+        "color": "#ffffff",
+        "bgcolor": "#ff9800",
+        "className": "",
+        "icon": "fa-warning",
+        "payload": "block",
+        "payloadType": "str",
+        "topic": "commands/block_flood",
+        "topicType": "msg",
+        "x": 950,
+        "y": 360,
+        "wires": [
+            [
+                "5f039232bfa9ef57"
+            ]
+        ]
+    },
+    {
+        "id": "ef09ac5dbe4889c2",
+        "type": "ui_button",
+        "z": "09fe2a9569a7fac7",
+        "name": "Block Fake Data",
+        "group": "7ad29eafb4ba3a77",
+        "order": 1,
+        "width": "6",
+        "height": "2",
+        "passthru": false,
+        "label": "Block Fake Data Attack",
+        "tooltip": "Sends command to block fake data anomalies",
+        "color": "#ffffff",
+        "bgcolor": "#ff9800",
+        "className": "",
+        "icon": "fa-shield",
+        "payload": "block",
+        "payloadType": "str",
+        "topic": "commands/block_fake_data",
+        "topicType": "msg",
+        "x": 960,
+        "y": 290,
+        "wires": [
+            [
+                "cf08ac5db1a72d11"
+            ]
+        ]
+    },
+    {
+        "id": "cf08ac5db1a72d11",
+        "type": "change",
+        "z": "09fe2a9569a7fac7",
+        "name": "",
+        "rules": [
+            {
+                "t": "set",
+                "p": "topic",
+                "pt": "msg",
+                "to": "commands/block_fake_data",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "payload",
+                "pt": "msg",
+                "to": "BLOCK",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "kill",
+                "pt": "msg",
+                "to": "SIGTERM",
+                "tot": "str"
+            }
+        ],
+        "action": "",
+        "property": "",
+        "from": "",
+        "to": "",
+        "reg": false,
+        "x": 1220,
+        "y": 290,
+        "wires": [
+            [
+                "65d6e1e42eb0f026",
+                "b5732fc90723aabf",
+                "830e046a4342b979",
+                "493a52be4162da09"
+            ]
+        ]
+    },
+    {
+        "id": "9939cf60f909b287",
+        "type": "mqtt out",
+        "z": "09fe2a9569a7fac7",
+        "name": "",
+        "topic": "commands/block_flood",
+        "qos": "",
+        "retain": "false",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "mqtt_config",
+        "x": 1420,
+        "y": 360,
+        "wires": []
+    },
+    {
+        "id": "53edccf5f57591ee",
+        "type": "change",
+        "z": "09fe2a9569a7fac7",
+        "name": "",
+        "rules": [
+            {
+                "t": "set",
+                "p": "topic",
+                "pt": "msg",
+                "to": "commands/block_rogue",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "payload",
+                "pt": "msg",
+                "to": "BLOCK",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "kill",
+                "pt": "msg",
+                "to": "SIGTERM",
+                "tot": "str"
+            }
+        ],
+        "action": "",
+        "property": "",
+        "from": "",
+        "to": "",
+        "reg": false,
+        "x": 1220,
+        "y": 220,
+        "wires": [
+            [
+                "65d6e1e42eb0f026",
+                "b5732fc90723aabf",
+                "53b9bc21432ea16e",
+                "493a52be4162da09"
+            ]
+        ]
+    },
+    {
+        "id": "b5732fc90723aabf",
+        "type": "debug",
+        "z": "09fe2a9569a7fac7",
+        "name": "debug 1",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 1420,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "5f039232bfa9ef57",
+        "type": "change",
+        "z": "09fe2a9569a7fac7",
+        "name": "",
+        "rules": [
+            {
+                "t": "set",
+                "p": "topic",
+                "pt": "msg",
+                "to": "commands/block_flood",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "payload",
+                "pt": "msg",
+                "to": "BLOCK",
+                "tot": "str"
+            },
+            {
+                "t": "set",
+                "p": "kill",
+                "pt": "msg",
+                "to": "SIGTERM",
+                "tot": "str"
+            }
+        ],
+        "action": "",
+        "property": "",
+        "from": "",
+        "to": "",
+        "reg": false,
+        "x": 1180,
+        "y": 360,
+        "wires": [
+            [
+                "9939cf60f909b287",
+                "99d9ed409de45717",
+                "493a52be4162da09"
+            ]
+        ]
+    },
+    {
+        "id": "mqtt_config",
+        "type": "mqtt-broker",
+        "name": "Mosquitto Local",
+        "broker": "localhost",
+        "port": "1883",
+        "clientid": "nodered_dashboard_01",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": "4",
+        "keepalive": "60",
+        "cleansession": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthPayload": "",
+        "closeTopic": "",
+        "closeQos": "0",
+        "closePayload": "",
+        "willTopic": "",
+        "willQos": "0",
+        "willPayload": ""
+    },
+    {
+        "id": "ui_group_sensor",
+        "type": "ui_group",
+        "name": "Live Sensor Data",
+        "tab": "ui_tab_security",
+        "order": 1,
+        "disp": true,
+        "width": "6",
+        "collapse": false
+    },
+    {
+        "id": "ui_group_security",
+        "type": "ui_group",
+        "name": "Security Status",
+        "tab": "ui_tab_security",
+        "order": 2,
+        "disp": true,
+        "width": "6",
+        "collapse": false
+    },
+    {
+        "id": "ui_group_flood",
+        "type": "ui_group",
+        "name": "Flood & Network Status",
+        "tab": "ui_tab_security",
+        "order": 4,
+        "disp": true,
+        "width": "12",
+        "collapse": false
+    },
+    {
+        "id": "ui_group_alerts",
+        "type": "ui_group",
+        "name": "Alert Log",
+        "tab": "ui_tab_security",
+        "order": 3,
+        "disp": true,
+        "width": "12",
+        "collapse": false
+    },
+    {
+        "id": "7ad29eafb4ba3a77",
+        "type": "ui_group",
+        "name": "Attack Simulator Controls",
+        "tab": "ad4c12971210c80c",
+        "order": 5,
+        "disp": true,
+        "width": "6",
+        "collapse": false,
+        "className": ""
+    },
+
+    {
+        "id": "9bb27d42cf38a0f9",
+        "type": "ui_gauge",
+        "z": "09fe2a9569a7fac7",
+        "name": "Humidity Gauge",
+        "group": "ui_group_sensor",
+        "order": 2,
+        "width": "3",
+        "height": "3",
+        "gtype": "gage",
+        "title": "Humidity",
+        "label": "%",
+        "format": "{{value}}%",
+        "min": 0,
+        "max": 100,
+        "colors": [
+            "#2a9d8f",
+            "#e9c46a",
+            "#f4a261"
+        ],
+        "seg1": "30",
+        "seg2": "70",
+        "diff": false,
+        "className": "",
+        "x": 700,
+        "y": 120,
+        "wires": []
+    },
+    {
+        "id": "493a52be4162da09",
+        "type": "function",
+        "z": "09fe2a9569a7fac7",
+        "name": "Reset Dashboard UI",
+        "func": "// Clear flow context alertRows\nflow.set('alertRows', []);\n// Clear flow context msgCounts (for rate monitor)\nflow.set('msgCounts', []);\nflow.set('lastFlood', 0);\n\nvar alertReset = { payload: 'RESET' };\nvar latest     = { payload: 'No alerts yet — system is monitoring' };\nvar secStatus  = { payload: 'OK — No threats detected' };\nvar devCount   = { payload: '1' };\nvar devList    = { payload: 'pico-001' };\nvar flood      = { payload: 'Normal : 0 msg/s' };\nvar tableMsg   = { rows: [], payload: [] };\nvar activeDev  = { payload: 'pico-001' };\n\nreturn [alertReset, latest, secStatus, devCount, devList, flood, tableMsg, activeDev];",
+        "outputs": 8,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 1460,
+        "y": 280,
+        "wires": [
+            [
+                "58f97cacb8616bde"
+            ],
+            [
+                "751478a39b2c0499"
+            ],
+            [
+                "c8206ccb80b47e4b"
+            ],
+            [
+                "0f1ad9f5aed32393"
+            ],
+            [
+                "0e2a51ce90b3ea5b"
+            ],
+            [
+                "68de796300b4b571"
+            ],
+            [
+                "d91df8f481080ed1"
+            ],
+            [
+                "6a6675b4bd347e0c"
+            ]
+        ]
+    },
+    {
+        "id": "ui_tab_security",
+        "type": "ui_tab",
+        "name": "Security Monitor",
+        "icon": "dashboard",
+        "order": 1,
+        "disabled": false,
+        "hidden": false
+    },
+    {
+        "id": "ad4c12971210c80c",
+        "type": "ui_tab",
+        "name": "IoT Cyberattack Detection",
+        "icon": "dashboard",
+        "order": 1,
+        "disabled": false,
+        "hidden": false
+    },
+    {
+        "id": "a97b4665064f6fb9",
+        "type": "global-config",
+        "env": [],
+        "modules": {
+            "node-red-dashboard": "3.6.6"
+        }
+    }
+]
