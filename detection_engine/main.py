@@ -1,4 +1,3 @@
-
 # ================================================================
 # detection_engine/main.py
 # CIPHERMIND AI - INTELLIGENT CYBER DEFENSE ENGINE
@@ -11,8 +10,8 @@
 #   5. Attack classification
 #   6. Centralized alert management
 #
-# Run:
-#     python detection_engine/main.py
+# Run from project root:
+#     python -m detection_engine.main
 #
 # ================================================================
 
@@ -20,7 +19,6 @@ import json
 import os
 import signal
 import sys
-import time
 import threading
 from datetime import datetime, timezone
 
@@ -31,7 +29,6 @@ import paho.mqtt.client as mqtt
 # PATH SETUP
 # ================================================================
 
-# Make detection_engine available on sys.path
 ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 if ENGINE_DIR not in sys.path:
@@ -68,11 +65,16 @@ from modules.flood_detector import FloodDetector
 
 try:
     from modules.ml_detector import MLDetector
+
     ML_MODULE_AVAILABLE = True
+
 except ImportError as exc:
     ML_MODULE_AVAILABLE = False
     MLDetector = None
-    print(f"WARNING: MLDetector could not be imported: {exc}")
+
+    print(
+        f"WARNING: MLDetector could not be imported: {exc}"
+    )
 
 
 # ================================================================
@@ -103,9 +105,7 @@ _shutdown_event = threading.Event()
 # ================================================================
 
 def increment_alert_count():
-    """
-    Thread-safe increment of global alert counter.
-    """
+    """Thread-safe increment of global alert counter."""
 
     global _alert_count
 
@@ -118,9 +118,7 @@ def increment_alert_count():
 # ================================================================
 
 def get_alert_count():
-    """
-    Thread-safe read of global alert counter.
-    """
+    """Thread-safe read of global alert counter."""
 
     with _alert_count_lock:
         return _alert_count
@@ -131,9 +129,7 @@ def get_alert_count():
 # ================================================================
 
 def on_connect(client, userdata, flags, rc):
-    """
-    Called when the MQTT client connects to the broker.
-    """
+    """Called when the MQTT client connects to the broker."""
 
     if rc == 0:
 
@@ -160,7 +156,8 @@ def on_connect(client, userdata, flags, rc):
 
             logger.error(
                 f"Failed to subscribe to "
-                f"{config.TOPIC_SUBSCRIBE}: rc={result_sensor}"
+                f"{config.TOPIC_SUBSCRIBE}: "
+                f"rc={result_sensor}"
             )
 
         # --------------------------------------------------------
@@ -181,7 +178,7 @@ def on_connect(client, userdata, flags, rc):
         else:
 
             logger.error(
-                f"Failed to subscribe to commands/#: "
+                "Failed to subscribe to commands/#: "
                 f"rc={result_commands}"
             )
 
@@ -197,9 +194,7 @@ def on_connect(client, userdata, flags, rc):
 # ================================================================
 
 def on_disconnect(client, userdata, rc):
-    """
-    Called when MQTT connection is lost.
-    """
+    """Called when MQTT connection is lost."""
 
     if rc != 0:
 
@@ -219,10 +214,6 @@ def on_disconnect(client, userdata, rc):
 # ML DETECTION
 # ================================================================
 
-# ================================================================
-# ML DETECTION
-# ================================================================
-
 def run_ml_detection(
     ml_detector,
     topic,
@@ -233,7 +224,7 @@ def run_ml_detection(
     Run the trained UNSW-NB15 ML models.
 
     ML analysis is performed only when the incoming MQTT payload
-    contains all 42 features expected by the trained models.
+    contains all features expected by the trained model.
 
     Normal IoT sensor messages containing only temperature/humidity
     are handled by AuthGuard, AnomalyDetector and FloodDetector.
@@ -242,25 +233,53 @@ def run_ml_detection(
     if ml_detector is None:
         return None
 
-    if not ml_detector.is_available():
+    try:
+
+        if not ml_detector.is_available():
+            return None
+
+    except Exception as exc:
+
+        logger.error(
+            f"Could not check ML detector availability: {exc}",
+            exc_info=True
+        )
+
         return None
 
     try:
+
         # --------------------------------------------------------
-        # Get the exact feature list expected by the model
+        # Get expected ML features
         # --------------------------------------------------------
 
-        expected_features = ml_detector.get_expected_features()
+        expected_features = (
+            ml_detector.get_expected_features()
+        )
 
-        if not isinstance(payload, dict):
-            logger.debug(
-                f"Skipping ML analysis for device={device_id}. "
-                f"Payload is not a dictionary."
+        if not expected_features:
+
+            logger.warning(
+                "ML detector returned an empty feature list."
             )
+
             return None
 
         # --------------------------------------------------------
-        # Check which UNSW-NB15 features are present
+        # Payload must be a dictionary
+        # --------------------------------------------------------
+
+        if not isinstance(payload, dict):
+
+            logger.debug(
+                f"Skipping ML analysis for device={device_id}. "
+                "Payload is not a dictionary."
+            )
+
+            return None
+
+        # --------------------------------------------------------
+        # Check missing features
         # --------------------------------------------------------
 
         missing_features = [
@@ -270,15 +289,15 @@ def run_ml_detection(
         ]
 
         # --------------------------------------------------------
-        # Normal sensor messages don't contain network-flow data.
-        # Do not send incomplete/random data to the ML model.
+        # Normal IoT sensor messages do not contain all
+        # UNSW-NB15 network-flow features.
         # --------------------------------------------------------
 
         if missing_features:
 
             logger.debug(
                 f"Skipping ML analysis for device={device_id}. "
-                f"{len(missing_features)} UNSW-NB15 features missing."
+                f"{len(missing_features)} ML features missing."
             )
 
             return None
@@ -293,11 +312,7 @@ def run_ml_detection(
         }
 
         # --------------------------------------------------------
-        # Run the actual MLDetector API.
-        #
-        # IMPORTANT:
-        # MLDetector does not have predict().
-        # It provides analyze().
+        # Run ML detector
         # --------------------------------------------------------
 
         result = ml_detector.analyze(features)
@@ -329,11 +344,13 @@ def run_ml_detection(
         # Add MQTT/device metadata
         # --------------------------------------------------------
 
-        prediction["device_id"] = device_id
+        prediction["device_id"] = str(device_id)
+
         prediction["topic"] = topic
-        prediction["timestamp"] = datetime.now(
-            timezone.utc
-        ).isoformat()
+
+        prediction["timestamp"] = (
+            datetime.now(timezone.utc).isoformat()
+        )
 
         logger.info(
             f"ML analysis completed for device={device_id}: "
@@ -342,49 +359,48 @@ def run_ml_detection(
 
         return prediction
 
-    except Exception as e:
+    except Exception as exc:
 
         logger.error(
             f"ML detection error for device "
-            f"{device_id}: {e}",
+            f"{device_id}: {exc}",
             exc_info=True
         )
 
         return None
+
+
 # ================================================================
 # PROCESS ML RESULT
 # ================================================================
-# ------------------------------------------------------------
-# Extract nested ML results
-# ------------------------------------------------------------
 
-intrusion = ml_result.get("intrusion", {})
-classification = ml_result.get("classification", {})
+def process_ml_result(
+    client,
+    alert_mgr,
+    ml_result,
+    device_id
+):
+    """
+    Process the result returned by MLDetector.analyze().
 
-is_attack = (
-    intrusion.get("label") == "ATTACK"
-    or intrusion.get("prediction") == 1
-    or ml_result.get("is_attack", False)
-    or ml_result.get("attack", False)
-)
+    Supports several possible result formats.
+    """
 
-attack_type = classification.get(
-    "attack_type",
-    "Unknown"
-)
+    if not ml_result:
+        return
 
-confidence = intrusion.get(
-    "confidence",
-    classification.get("confidence", 0.0)
-)
+    if not isinstance(ml_result, dict):
 
-confidence_percent = intrusion.get(
-    "confidence_percent",
-    classification.get("confidence_percent", 0.0)
-)
-    # ------------------------------------------------------------
-    # Determine attack status
-    # ------------------------------------------------------------
+        logger.warning(
+            f"Invalid ML result for device={device_id}: "
+            f"{ml_result}"
+        )
+
+        return
+
+    # ============================================================
+    # DETERMINE ATTACK STATUS
+    # ============================================================
 
     is_attack = ml_result.get(
         "is_attack",
@@ -397,14 +413,14 @@ confidence_percent = intrusion.get(
         )
     )
 
-    # ------------------------------------------------------------
-    # Convert possible string values to boolean
-    # ------------------------------------------------------------
+    # ============================================================
+    # CONVERT STRING TO BOOLEAN
+    # ============================================================
 
     if isinstance(is_attack, str):
 
         is_attack = (
-            is_attack.lower()
+            is_attack.strip().lower()
             in {
                 "true",
                 "1",
@@ -415,22 +431,26 @@ confidence_percent = intrusion.get(
             }
         )
 
-    # ------------------------------------------------------------
-    # If model says normal, log and return
-    # ------------------------------------------------------------
+    else:
+
+        is_attack = bool(is_attack)
+
+    # ============================================================
+    # NORMAL TRAFFIC
+    # ============================================================
 
     if not is_attack:
 
         logger.debug(
             f"ML classified device={device_id} "
-            f"as normal traffic."
+            "as normal traffic."
         )
 
         return
 
-    # ------------------------------------------------------------
-    # Attack probability
-    # ------------------------------------------------------------
+    # ============================================================
+    # ATTACK PROBABILITY
+    # ============================================================
 
     attack_probability = ml_result.get(
         "attack_probability",
@@ -443,9 +463,9 @@ confidence_percent = intrusion.get(
         )
     )
 
-    # ------------------------------------------------------------
-    # Attack type
-    # ------------------------------------------------------------
+    # ============================================================
+    # ATTACK TYPE
+    # ============================================================
 
     attack_type = ml_result.get(
         "attack_type",
@@ -458,21 +478,21 @@ confidence_percent = intrusion.get(
         )
     )
 
-    # ------------------------------------------------------------
-    # Severity
-    # ------------------------------------------------------------
+    # ============================================================
+    # SEVERITY
+    # ============================================================
 
     severity = config.SEVERITY_CRITICAL
 
-    # ------------------------------------------------------------
-    # Build alert
-    # ------------------------------------------------------------
+    # ============================================================
+    # BUILD ALERT DETAILS
+    # ============================================================
 
     details = {
-        "device_id": device_id,
-        "attack_type": attack_type,
+        "device_id": str(device_id),
+        "attack_type": str(attack_type),
         "detection_method": "UNSW-NB15_ML",
-        "ml_result": ml_result,
+        "ml_result": ml_result
     }
 
     if attack_probability is not None:
@@ -481,20 +501,41 @@ confidence_percent = intrusion.get(
             attack_probability
         )
 
-    # ------------------------------------------------------------
-    # Send alert
-    # ------------------------------------------------------------
+    # ============================================================
+    # SEND ALERT
+    # ============================================================
 
-    alert_mgr.send_alert(
-        alert_type="ML_INTRUSION_DETECTED",
-        details=details,
-        severity=severity
-    )
+    if alert_mgr is not None:
 
-    increment_alert_count()
+        try:
+
+            alert_mgr.send_alert(
+                alert_type="ML_INTRUSION_DETECTED",
+                details=details,
+                severity=severity
+            )
+
+            increment_alert_count()
+
+        except Exception as exc:
+
+            logger.error(
+                f"Could not send ML alert: {exc}",
+                exc_info=True
+            )
+
+    else:
+
+        logger.error(
+            "AlertManager is not available for ML alert."
+        )
+
+    # ============================================================
+    # LOG ATTACK
+    # ============================================================
 
     logger.warning(
-        f"ML ATTACK DETECTED | "
+        "ML ATTACK DETECTED | "
         f"device={device_id} | "
         f"type={attack_type} | "
         f"probability={attack_probability}"
@@ -520,9 +561,9 @@ def on_message(client, userdata, msg):
 
     topic = msg.topic
 
-    # ------------------------------------------------------------
-    # Decode payload
-    # ------------------------------------------------------------
+    # ============================================================
+    # DECODE PAYLOAD
+    # ============================================================
 
     raw = msg.payload.decode(
         "utf-8",
@@ -540,7 +581,7 @@ def on_message(client, userdata, msg):
         )
 
         # --------------------------------------------------------
-        # Block rogue command
+        # Block rogue devices
         # --------------------------------------------------------
 
         if topic == "commands/block_rogue":
@@ -566,7 +607,7 @@ def on_message(client, userdata, msg):
                     )
 
         # --------------------------------------------------------
-        # Reset dashboard / engine statistics
+        # Reset statistics
         # --------------------------------------------------------
 
         if topic in {
@@ -578,7 +619,6 @@ def on_message(client, userdata, msg):
             global _alert_count
 
             with _alert_count_lock:
-
                 _alert_count = 0
 
             _connected_devices.clear()
@@ -601,12 +641,9 @@ def on_message(client, userdata, msg):
 
         return
 
-    # ------------------------------------------------------------
-    # Flood detection
-    #
-    # Must happen before JSON parsing so that every message
-    # contributes to the rate calculation.
-    # ------------------------------------------------------------
+    # ============================================================
+    # FLOOD DETECTION
+    # ============================================================
 
     flood_detector = userdata.get(
         "flood_detector"
@@ -644,15 +681,15 @@ def on_message(client, userdata, msg):
 
         return
 
-    # ------------------------------------------------------------
-    # Ensure payload is a dictionary
-    # ------------------------------------------------------------
+    # ============================================================
+    # VALIDATE PAYLOAD
+    # ============================================================
 
     if not isinstance(payload, dict):
 
         logger.warning(
             f"Invalid JSON object on {topic}: "
-            f"expected dictionary."
+            "expected dictionary."
         )
 
         return
@@ -666,12 +703,14 @@ def on_message(client, userdata, msg):
         "unknown"
     )
 
-    # ------------------------------------------------------------
-    # Track device
-    # ------------------------------------------------------------
+    device_id = str(device_id)
+
+    # ============================================================
+    # TRACK DEVICE
+    # ============================================================
 
     _connected_devices.add(
-        str(device_id)
+        device_id
     )
 
     # ============================================================
@@ -703,9 +742,9 @@ def on_message(client, userdata, msg):
                 exc_info=True
             )
 
-    # ------------------------------------------------------------
-    # Rogue / unauthorized device
-    # ------------------------------------------------------------
+    # ============================================================
+    # UNAUTHORIZED DEVICE
+    # ============================================================
 
     if not authorized:
 
@@ -730,11 +769,9 @@ def on_message(client, userdata, msg):
 
         try:
 
-            anomaly_safe = (
-                anomaly_detector.check(
-                    topic,
-                    payload
-                )
+            anomaly_safe = anomaly_detector.check(
+                topic,
+                payload
             )
 
         except Exception as exc:
@@ -747,9 +784,9 @@ def on_message(client, userdata, msg):
                 exc_info=True
             )
 
-    # ------------------------------------------------------------
-    # Sensor anomaly detected
-    # ------------------------------------------------------------
+    # ============================================================
+    # SENSOR ANOMALY DETECTED
+    # ============================================================
 
     if not anomaly_safe:
 
@@ -779,11 +816,13 @@ def on_message(client, userdata, msg):
 
         if ml_result is not None:
 
+            alert_mgr = userdata.get(
+                "alert_manager"
+            )
+
             process_ml_result(
                 client=client,
-                alert_mgr=userdata.get(
-                    "alert_manager"
-                ),
+                alert_mgr=alert_mgr,
                 ml_result=ml_result,
                 device_id=device_id
             )
@@ -810,6 +849,14 @@ def heartbeat_loop(client):
 
         try:
 
+            ml_available = bool(
+                getattr(
+                    client,
+                    "_ciphermind_ml_available",
+                    False
+                )
+            )
+
             status = {
                 "status": "online",
                 "timestamp": datetime.now(
@@ -819,15 +866,7 @@ def heartbeat_loop(client):
                     _connected_devices
                 ),
                 "alert_count": get_alert_count(),
-                "ml_available": (
-                    True
-                    if getattr(
-                        client,
-                        "_ciphermind_ml_available",
-                        False
-                    )
-                    else False
-                )
+                "ml_available": ml_available
             }
 
             # ----------------------------------------------------
@@ -851,7 +890,7 @@ def heartbeat_loop(client):
             else:
 
                 logger.debug(
-                    f"Heartbeat | "
+                    "Heartbeat | "
                     f"devices={status['devices']} | "
                     f"alerts={status['alert_count']} | "
                     f"ml={status['ml_available']}"
@@ -880,15 +919,9 @@ def heartbeat_loop(client):
 def create_mqtt_client():
     """
     Create and configure MQTT client.
-
-    Uses the Paho MQTT API available in the current environment.
     """
 
     try:
-
-        # --------------------------------------------------------
-        # Current environment appears to use Paho API v1.
-        # --------------------------------------------------------
 
         client = mqtt.Client(
             client_id=config.ENGINE_CLIENT_ID
@@ -903,9 +936,9 @@ def create_mqtt_client():
 
         raise
 
-    # ------------------------------------------------------------
-    # Authentication
-    # ------------------------------------------------------------
+    # ============================================================
+    # MQTT AUTHENTICATION
+    # ============================================================
 
     if (
         config.BROKER_USERNAME
@@ -917,9 +950,9 @@ def create_mqtt_client():
             config.BROKER_PASSWORD
         )
 
-    # ------------------------------------------------------------
-    # MQTT callbacks
-    # ------------------------------------------------------------
+    # ============================================================
+    # MQTT CALLBACKS
+    # ============================================================
 
     client.on_connect = on_connect
 
@@ -927,9 +960,9 @@ def create_mqtt_client():
 
     client.on_message = on_message
 
-    # ------------------------------------------------------------
-    # Automatic reconnect configuration
-    # ------------------------------------------------------------
+    # ============================================================
+    # RECONNECT CONFIGURATION
+    # ============================================================
 
     try:
 
@@ -953,33 +986,28 @@ def main():
 
     global _alert_count
 
-    # ------------------------------------------------------------
-    # Reset state
-    # ------------------------------------------------------------
+    # ============================================================
+    # RESET STATE
+    # ============================================================
 
     _shutdown_event.clear()
 
     _connected_devices.clear()
 
     with _alert_count_lock:
-
         _alert_count = 0
 
     # ============================================================
     # STARTUP BANNER
     # ============================================================
 
-    logger.info(
-        "=" * 70
-    )
+    logger.info("=" * 70)
 
     logger.info(
         "CIPHERMIND AI - INTELLIGENT CYBER DEFENSE ENGINE"
     )
 
-    logger.info(
-        "=" * 70
-    )
+    logger.info("=" * 70)
 
     logger.info(
         f"Broker           : "
@@ -1019,7 +1047,7 @@ def main():
 
             ml_detector = MLDetector()
 
-            ml_available = (
+            ml_available = bool(
                 ml_detector.is_available()
             )
 
@@ -1043,7 +1071,7 @@ def main():
                 except Exception as exc:
 
                     logger.warning(
-                        f"Could not read ML expected "
+                        "Could not read ML expected "
                         f"features: {exc}"
                     )
 
@@ -1057,12 +1085,14 @@ def main():
         except Exception as exc:
 
             logger.error(
-                f"ML Detector initialization failed: "
+                "ML Detector initialization failed: "
                 f"{exc}",
                 exc_info=True
             )
 
             ml_detector = None
+
+            ml_available = False
 
     else:
 
@@ -1075,9 +1105,7 @@ def main():
         f"{'AVAILABLE' if ml_available else 'UNAVAILABLE'}"
     )
 
-    logger.info(
-        "=" * 70
-    )
+    logger.info("=" * 70)
 
     # ============================================================
     # CREATE MQTT CLIENT
@@ -1095,9 +1123,9 @@ def main():
 
         return
 
-    # ------------------------------------------------------------
-    # Store ML status on client for heartbeat
-    # ------------------------------------------------------------
+    # ============================================================
+    # STORE ML STATUS
+    # ============================================================
 
     client._ciphermind_ml_available = (
         ml_available
@@ -1112,7 +1140,7 @@ def main():
     )
 
     # ------------------------------------------------------------
-    # Alert manager
+    # Alert Manager
     # ------------------------------------------------------------
 
     alert_mgr = AlertManager(
@@ -1154,14 +1182,10 @@ def main():
     client.user_data_set(
         {
             "alert_manager": alert_mgr,
-
             "auth_guard": auth_guard,
-
             "anomaly_detector": anomaly_detector,
-
             "flood_detector": flood_detector,
-
-            "ml_detector": ml_detector,
+            "ml_detector": ml_detector
         }
     )
 
@@ -1210,7 +1234,10 @@ def main():
             exc_info=True
         )
 
-        alert_mgr.stop()
+        try:
+            alert_mgr.stop()
+        except Exception:
+            pass
 
         return
 
@@ -1228,7 +1255,7 @@ def main():
     heartbeat_thread.start()
 
     # ============================================================
-    # SIGNAL HANDLER
+    # SHUTDOWN HANDLER
     # ============================================================
 
     def shutdown_handler(signum, frame):
@@ -1267,7 +1294,7 @@ def main():
         except Exception as exc:
 
             logger.debug(
-                f"Could not publish offline status: "
+                "Could not publish offline status: "
                 f"{exc}"
             )
 
@@ -1282,7 +1309,7 @@ def main():
         except Exception as exc:
 
             logger.error(
-                f"Error stopping AlertManager: "
+                "Error stopping AlertManager: "
                 f"{exc}"
             )
 
@@ -1304,24 +1331,18 @@ def main():
             "CipherMind AI detection engine stopped."
         )
 
-        # --------------------------------------------------------
-        # Exit
-        # --------------------------------------------------------
-
-        sys.exit(0)
-
-    # ------------------------------------------------------------
-    # Register Ctrl+C
-    # ------------------------------------------------------------
+    # ============================================================
+    # REGISTER CTRL+C
+    # ============================================================
 
     signal.signal(
         signal.SIGINT,
         shutdown_handler
     )
 
-    # ------------------------------------------------------------
-    # Register termination signal where available
-    # ------------------------------------------------------------
+    # ============================================================
+    # REGISTER TERMINATION SIGNAL
+    # ============================================================
 
     try:
 
@@ -1338,9 +1359,7 @@ def main():
     # START MQTT NETWORK LOOP
     # ============================================================
 
-    logger.info(
-        "=" * 70
-    )
+    logger.info("=" * 70)
 
     logger.info(
         "CIPHERMIND AI DETECTION ENGINE RUNNING"
@@ -1354,9 +1373,7 @@ def main():
         "Press Ctrl+C to stop."
     )
 
-    logger.info(
-        "=" * 70
-    )
+    logger.info("=" * 70)
 
     try:
 
@@ -1409,4 +1426,3 @@ def main():
 if __name__ == "__main__":
 
     main()
-
